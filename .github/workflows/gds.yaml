@@ -22,7 +22,7 @@ jobs:
       # (LibreLane 3.0.2) is the one known to place and route it clean.
       # `make -C harden promote RUN=runs/<tag>` refreshes local_build/.
       - name: Create and publish the GDS artifact
-        uses: TinyTapeout/tt-gds-action/custom_gds@ttgf26e
+        uses: TinyTapeout/tt-gds-action/custom_gds@ttgf26d
         with:
           pdk: gf180mcuD
           top_module: ${{ steps.top_module.outputs.TOP_MODULE }}
@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Run Tiny Tapeout Precheck
-        uses: TinyTapeout/tt-gds-action/precheck@ttgf26e
+        uses: TinyTapeout/tt-gds-action/precheck@ttgf26d
 
   gl_test:
     needs: gds
@@ -46,7 +46,7 @@ jobs:
         with:
           submodules: recursive
 
-      # The steps of TinyTapeout/tt-gds-action/gl_test@ttgf26e written out.
+      # The steps of TinyTapeout/tt-gds-action/gl_test@ttgf26d written out.
       # That action reads the PDK version from tt_submission/pdk.json, which
       # the custom_gds action does not write, so the version is given here:
       # the one local_build/ was hardened with.
@@ -111,4 +111,4 @@ jobs:
       pages: write      # to deploy to Pages
       id-token: write   # to verify the deployment originates from an appropriate source
     steps:
-      - uses: TinyTapeout/tt-gds-action/viewer@ttgf26e
+      - uses: TinyTapeout/tt-gds-action/viewer@ttgf26d
