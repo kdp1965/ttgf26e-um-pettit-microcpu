@@ -49,8 +49,8 @@ def random_stream(words, seed=1):
         old = list(m.r)
         m.step(w)
         # {R3, R2} as before the instruction, but bit 0 of one it writes is already the new bit
-        wr = -1 if operand or (w >> 4) != 8 or not (w & 0xC) else w & 3
-        r32 = [(old[k] & 0xE) | (m.r[k] & 1) if k == wr else old[k] for k in (2, 3)]
+        wr = () if operand else (w & 3,) if (w >> 4) == 8 and (w & 0xC) else ((), (), (2, 3), (3,))[w & 3] if (w & 0xF8) == 0xF8 else ()   # ST INC DEC; INCP R2, DECP R2 write both
+        r32 = [(old[k] & 0xE) | (m.r[k] & 1) if k in wr else old[k] for k in (2, 3)]
         v = (r32[1] << 4) | r32[0] | (((m.z << 5) | (m.c << 4)) << 8) | (((m.a << 4) | (m.pc >> 8)) << 16) | (m.port << 24)
         mask = 0xFFFF30FF if i >= len(init) else 0x000F0000       # before the registers are set: the PC only
         stim += pack(w, operand).to_bytes(4, "little")
