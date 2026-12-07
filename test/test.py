@@ -11,7 +11,9 @@ tools/microcpu.py.
   - the Fibonacci program test/fib.asm, to its HALT with 233 on {R1, R0};
   - test/mem.asm, which fills and sums the host's memory: the bench keeps
     that memory and the ports from what it reads on the pins (class Host);
-  - test/call.asm: CALL, RET, JPX and stores through {R3, R2}.
+  - test/call.asm: CALL, RET, JPX and stores through {R3, R2};
+  - test/ptr.asm: INCP and DECP, a pointer walked over 40 cells with an 8-bit
+    loop count.
 """
 import os
 import random
@@ -45,8 +47,8 @@ async def word(dut, m, w, what, check=True):
     old = list(m.r)
     m.step(w)
     # {R3, R2} on the second clock: as before the instruction, but bit 0 of one it writes is the new bit
-    wr = -1 if operand or (w >> 4) != 8 or not (w & 0xC) else w & 3
-    r32 = [(old[k] & 0xE) | (m.r[k] & 1) if k == wr else old[k] for k in (2, 3)]
+    wr = () if operand else (w & 3,) if (w >> 4) == 8 and (w & 0xC) else ((), (), (2, 3), (3,))[w & 3] if (w & 0xF8) == 0xF8 else ()   # ST INC DEC; INCP R2, DECP R2 write both
+    r32 = [(old[k] & 0xE) | (m.r[k] & 1) if k in wr else old[k] for k in (2, 3)]
     r32 = (r32[1] << 4) | r32[0]
     for ph in range(4):
         dut.ui_in.value = ((w >> (3 * ph)) & 7) if operand else w
@@ -171,3 +173,25 @@ async def test_call(dut):
     assert host.mem[:16] == want and host.mem[0x40:0x50] == want, "memory %s, %s" % (host.mem[:16], host.mem[0x40:0x50])
     assert host.out[0] == 5 and not host.stack, "output port 0 = %d, %d return addresses left" % (host.out[0], len(host.stack))
     dut._log.info("halted after %d words: 16 cells filled through a subroutine two calls deep, copied through {R3, R2}, and the computed jump taken", i + 1)
+
+
+@cocotb.test()
+async def test_pointer(dut):
+    """ptr.asm: INCP walks {R1, R0} across the 16-cell rows and DECP counts the loop in {R3, R2}."""
+    with open(os.path.join(HERE, "ptr.asm")) as f:
+        host = Host(assemble(f.read()))
+    m = await restart(dut)
+    for i in range(3000):
+        pc, pend = m.pc, m.pend
+        ui = host.present(pc, pend, m.a, m.port)
+        a, port, port2 = await word(dut, m, ui, "ptr word %d" % i)
+        host.took(ui, pend, a, port, port2)
+        if not pend and m.pc == pc:
+            break
+    else:
+        assert False, "no HALT"
+    want = [((k & 15) + (k >> 4)) & 15 if 0x0A <= k < 0x32 else 0 for k in range(256)]
+    assert host.mem == want, "memory %s" % host.mem[:0x40]
+    assert port == 0x32 and m.port2 == 0, "pointer %02x, count %02x" % (port, m.port2)
+    assert host.out[4] == 0xA and host.out[5] == 0x5, "output ports 4 and 5: %x %x" % (host.out[4], host.out[5])
+    dut._log.info("halted after %d words: 40 cells from 0x0A written through a pointer stepped by INCP, counted by DECP", i + 1)

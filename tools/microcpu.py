@@ -5,6 +5,12 @@
 
     microcpu.py prog.asm            assemble and list
     microcpu.py prog.asm -r 200     ... and run 200 words, printing R1:R0 and the output ports when they change
+    microcpu.py --sky prog.asm      for the sky130 MicroCPU (ttsky26e), which has no INCP and DECP
+
+There are two MicroCPUs.  The gf180mcu one (ttgf26e, "gf", the default here)
+has two instructions the sky130 one ("sky") does not: INCP and DECP, on codes
+that are jumps in the sky130 chip.  Everything else is the same, so a program
+without them runs on both.  assemble(), Model and run() take the variant.
 
 Source: one instruction a line, `label:`, `; comment`, `NAME = number` for a
 constant.  Operands are numbers (0x.., 0b.., decimal), R0..R3, a label or a constant.
@@ -15,6 +21,9 @@ constant.  Operands are numbers (0x.., 0b.., decimal), R0..R3, a label or a cons
   - CALL label, RET, JPX: jumps too (two words).  The host keeps the return
     addresses; JPX goes to the address {A, R1, R0}.
   - IN p (p = 0..14): A = input port p.  OUT p (p = 0..9): output port p = A.
+  - INCP R0, DECP R0 (gf only): {R1, R0} + 1, - 1 as one 8-bit number; INCP R2,
+    DECP R2: {R3, R2}.  One word.  Z tells whether all 8 bits are zero; A and C
+    are left alone.
   - LDM: A = mem[{R1, R0}].  STM: mem[{R1, R0}] = A.  STN: mem[{R3, R2}] = A.
     The memory and the ports
     are the host's (class Host); the chip only ever sees A = ui_in[3:0], and
@@ -31,11 +40,14 @@ REG = {"ADD": (6, 0), "ADC": (6, 1), "SUB": (6, 2), "SBC": (6, 3), "AND": (7, 0)
        "LD": (8, 0), "ST": (8, 1), "INC": (8, 2), "DEC": (8, 3)}
 SHF = {"SHR": 0, "RRC": 1, "SHL": 2, "RLC": 3}
 BRA = {"BR": 10, "BZ": 11, "BNZ": 12, "BC": 13}
+PAIR = {"INCP": 0xF8, "DECP": 0xFC}          # + 2 for the pair {R3, R2}; the gf180mcu chip only
+VARIANTS = ("gf", "sky")
 JMP = {"JMP": 0, "JZ": 1, "JNZ": 2, "JC": 3, "JNC": 4, "CALL": 5, "RET": 6, "JPX": 7}
 
 
-def assemble(text):
-    """-> list of 12-bit words (the ROM, from address 0)."""
+def assemble(text, variant="gf"):
+    """-> list of 12-bit words (the ROM, from address 0).  variant: "gf" or "sky" (no INCP, DECP)."""
+    assert variant in VARIANTS
     lines = []; labels = {}; pc = 0           # lines: (address, source)
     for raw in text.splitlines():
         s = raw.split(";")[0].strip()
@@ -64,6 +76,11 @@ def assemble(text):
         elif mn == "OUT":
             if not 0 <= num(arg) <= 9: raise ValueError("0x%03x: OUT port 0..9: %s" % (pc, s))
             rom.append(0x94 + num(arg))
+        elif mn in PAIR:
+            if variant != "gf": raise ValueError("0x%03x: %s is not in the sky130 MicroCPU: %s" % (pc, mn, s))
+            low = arg.upper() if len(p) > 1 else "R0"
+            if low not in ("R0", "R2"): raise ValueError("0x%03x: %s R0 (the pair R1:R0) or R2 (R3:R2): %s" % (pc, mn, s))
+            rom.append(PAIR[mn] | (2 if low == "R2" else 0))
         elif mn == "STM": rom.append(0x9F)
         elif mn == "STN": rom.append(0x9E)
         elif mn == "LDM": rom.append(0xEF)
@@ -81,7 +98,9 @@ def assemble(text):
 class Model:
     """One step() per word (four clocks).  For an instruction the argument is ui_in; for a JMP's address word, the address."""
 
-    def __init__(self): self.pc = 0; self.a = 0; self.r = [0, 0, 0, 0]; self.c = 0; self.z = 0; self.pend = 0; self.jt = 0
+    def __init__(self, variant="gf"):
+        assert variant in VARIANTS
+        self.gf = variant == "gf"; self.pc = 0; self.a = 0; self.r = [0, 0, 0, 0]; self.c = 0; self.z = 0; self.pend = 0; self.jt = 0
 
     def reset(self): self.pc = 0; self.pend = 0          # the chip's reset: not the registers or flags
 
@@ -118,7 +137,14 @@ class Model:
             else: res = (a >> 1) | ((c << 3) if n & 1 else 0); cn = a & 1
         else:
             cond = lambda i: bool((1, self.z, not self.z, self.c, not self.c, 1, 1, 1)[i])
-            if op == 15: self.jt = int(cond(n & 7)); self.pend = 1
+            if op == 15 and n & 8 and self.gf:   # INCP, DECP (n = 1drr, rr the pair's low register): a pair as one 8-bit number
+                step = 15 if n & 4 else 1; h = 3 if n & 2 else 1
+                hi = (self.r[h] + step * (self.r[h - 1] == (0 if n & 4 else 15))) & 15     # the high register takes the carry
+                low = (rv + step) & 15
+                if not k & 1: self.r[h] = hi
+                self.r[k] = low                  # (an odd rr, not for programs: only that register steps)
+                self.z = int(low == 0 and hi == 0)
+            elif op == 15: self.jt = int(cond(n & 7)); self.pend = 1
             elif cond(op - 10): nxt = (self.pc & 0xFF0) | n
         if res is not None:
             self.z = int(res == 0)
@@ -155,9 +181,9 @@ class Host:
             else: self.out[(ui & 15) - 4] = a
 
 
-def run(rom, limit=10000000, inputs=None):
+def run(rom, limit=10000000, inputs=None, variant="gf"):
     """The model with its host, from reset until a branch to itself.  -> (words, model, host)"""
-    m = Model(); h = Host(rom, inputs)
+    m = Model(variant); h = Host(rom, inputs)
     for count in range(1, limit + 1):
         pc, pend = m.pc, m.pend
         ui = h.present(pc, pend, m.a, m.port); m.step(ui); h.took(ui, pend, m.a, m.port, m.port2)
@@ -166,10 +192,11 @@ def run(rom, limit=10000000, inputs=None):
 
 
 if __name__ == "__main__":
-    rom = assemble(open(sys.argv[1]).read())
+    variant = "sky" if "--sky" in sys.argv else "gf"
+    rom = assemble(open([a for a in sys.argv[1:] if not a.startswith("-")][0]).read(), variant)
     for i, b in enumerate(rom): print("%03x: %03x" % (i, b))
     if "-r" in sys.argv:
-        m = Model(); h = Host(rom); last = None
+        m = Model(variant); h = Host(rom); last = None
         for i in range(int(sys.argv[sys.argv.index("-r") + 1])):
             pend = m.pend; ui = h.present(m.pc, pend, m.a, m.port); m.step(ui); h.took(ui, pend, m.a, m.port, m.port2)
             now = (m.port, tuple(h.out))

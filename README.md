@@ -20,8 +20,9 @@ quarter of a 1x1 tile, with only `clk`, `rst_n`, `ui_in` and `uo_out`). The top 
 
 - A 4-bit accumulator, four 4-bit registers, carry and zero flags, and a 12-bit program
   counter: a 4096-word address space.
-- 35 instructions: add and subtract with carry, AND, OR, XOR, compare, shifts through carry,
-  register increment and decrement, four page branches, a conditional jump to any address,
+- 37 instructions: add and subtract with carry, AND, OR, XOR, compare, shifts through carry,
+  register increment and decrement, 8-bit increment and decrement of a register pair (`INCP`,
+  `DECP`: new in this gf180mcu version, not in the sky130 one of ttsky26e), four page branches, a conditional jump to any address,
   call, return and a computed jump, input and output ports, and load and store to 256
   nibbles of memory addressed by R1:R0, with R3:R2 as a second pointer for stores.
 - Bit-serial: an instruction takes four clocks, and every register rotates as it runs, so no
@@ -35,8 +36,8 @@ quarter of a 1x1 tile, with only `clk`, `rst_n`, `ui_in` and `uo_out`). The top 
 | Path | What |
 |------|------|
 | `src/tt_um_pettit_microcpu.v` | The CPU |
-| `tools/microcpu.py` | Assembler, reference model and host: `python3 tools/microcpu.py test/mem.asm -r 600` |
-| `test/` | cocotb bench: random words and the programs `fib.asm`, `mem.asm` and `call.asm` against the model (`make -B`, or `make -B GATES=yes` on the hardened netlist) |
+| `tools/microcpu.py` | Assembler, reference model and host: `python3 tools/microcpu.py test/mem.asm -r 600` (`--sky` for the sky130 chip, which has no `INCP` and `DECP`) |
+| `test/` | cocotb bench: random words and the programs `fib.asm`, `mem.asm`, `call.asm` and `ptr.asm` against the model (`make -B`, or `make -B GATES=yes` on the hardened netlist) |
 | `fpga/` | The design on the Tiny Tapeout FPGA breakout: `make`, `make upload` |
 | `host/` | `microcpu_host.py`: the host in MicroPython for the demo board's RP2. `Cpu` gives a word at a time through one PIO state machine (about 560,000 words a second with its compiled loop). `FastCpu` takes the processor out of the loop: PIO state machines and DMA channels fetch the program from a table and serve LDM and STM from another (1.3 to 1.7 million words a second); only IN and OUT reach Python. `fpga_test.py` runs the random test and the programs on the board against the model |
 | `harden/` | Local LibreLane harden: `make harden TAG=r1`, then `make promote RUN=runs/r1` |

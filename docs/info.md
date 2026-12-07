@@ -2,7 +2,7 @@
 
 ![](block_diagram.png)
 
-MicroCPU is a bit-serial 4-bit accumulator CPU that fits in a gf180mcu 'micro' tile (the same design is on sky130 in ttsky26e). A micro
+MicroCPU is a bit-serial 4-bit accumulator CPU that fits in a gf180mcu 'micro' tile (the design is on sky130 too, in ttsky26e; this one adds the two instructions `INCP` and `DECP`). A micro
 tile has only a clock, a reset, eight inputs and eight outputs, so the program is kept outside
 the chip: a host (the RP2040 on the demo board) reads the program counter from `uo_out` and
 presents the word at that address on `ui_in`.
@@ -28,7 +28,7 @@ state of the CPU:
 
 | When                                  | `uo_out`                                            |
 |---------------------------------------|-----------------------------------------------------|
-| Phase 1 (the second clock), `clk` high | R3 in `[7:4]`, R2 in `[3:0]`, as they were before this instruction. If the instruction writes one of them (ST, INC, DEC), that register's bit 0 is already the new one |
+| Phase 1 (the second clock), `clk` high | R3 in `[7:4]`, R2 in `[3:0]`, as they were before this instruction. If the instruction writes one of them (ST, INC, DEC, or INCP and DECP of R3:R2, which write both), that register's bit 0 is already the new one |
 | Phase 3 (the last clock), `clk` high  | `[4]` = C and `[5]` = Z as they will be after this instruction |
 | Phase 3, `clk` low                    | `[3:0]` = PC[11:8] of the next instruction, `[7:4]` = A as it will be after this one |
 | Phase 0, `clk` high                   | R1 in `[7:4]`, R0 in `[3:0]`                        |
@@ -78,6 +78,18 @@ the register instructions the operand is a 2-bit function and a 2-bit register n
 | F      | 0101   | CALL        | the same, and the host keeps the return address |  |
 | F      | 0110   | RET         | PC = the address the host kept last |  |
 | F      | 0111   | JPX         | PC = A:R1:R0                 |       |
+| F      | 1000   | INCP R0     | R1:R0 = R1:R0 + 1 (8 bits)   | Z     |
+| F      | 1010   | INCP R2     | R3:R2 = R3:R2 + 1 (8 bits)   | Z     |
+| F      | 1100   | DECP R0     | R1:R0 = R1:R0 - 1 (8 bits)   | Z     |
+| F      | 1110   | DECP R2     | R3:R2 = R3:R2 - 1 (8 bits)   | Z     |
+
+`INCP` and `DECP` step a register pair as one 8-bit number, R1:R0 or R3:R2 (named by its low
+register). They are one word, not two like the jumps that share opcode F. Their Z is set when
+all 8 bits are zero, so `DECP` and `BNZ` make a loop of up to 256 passes; they leave A and C
+alone. Opcode F with an odd operand above 8 (F9, FB, FD, FF) is not for programs. The sky130
+MicroCPU does not have these two instructions: there the codes F8 to FF are jumps. Every other
+instruction is the same in both, so a program without them runs on either chip, and a host
+has to know which chip it drives only to know whether an address word follows such a code.
 
 C is the carry out of an addition and the bit shifted out by a shift. After a subtraction or
 a compare it is set when there was no borrow, so `CPI n` then `BC` branches when A >= n.
@@ -93,7 +105,8 @@ has to show the host an address and a value.
   `uo_out`, takes A as output port `p`, or stores it at address R1:R0, or at address R3:R2.
 
 R1:R0 is therefore a pointer into 256 nibbles of read-write memory, and R3:R2 a second one
-for stores, which makes a copy loop `LDM`, `STN` and two `INC`s; `INC` and `DEC` walk them.
+for stores, which makes a copy loop `LDM`, `STN` and two `INCP`s; `INCP` and `DECP` walk them
+across all 256, `INC` and `DEC` within a row of 16.
 A host can offer more than 256 by using an output port as a bank select.
 
 ### Branches and jumps
@@ -124,7 +137,7 @@ Reset the chip with `clk` low. Then, for each word of the program:
 1. Read PC[7:0] from `uo_out` (`clk` is low, phase 0). After reset PC[11:8] is 0; from then
    on it was read in step 3 of the word before.
 2. Look up the word at that address. For an instruction, put its 8 bits on `ui_in` and give
-   four clocks. For the address after a `JMP`, give four clocks with bits 2:0, 5:3, 8:6 and
+   four clocks. For the address after a `JMP` (opcode F with `ui_in[3]` low), give four clocks with bits 2:0, 5:3, 8:6 and
    11:9 on `ui_in[2:0]` in turn.
 3. After the third rising edge, while `clk` is high, the flags can be read from `uo_out`.
    Then, with `clk` low before the fourth rising edge, read the next PC[11:8] and A.
@@ -137,7 +150,8 @@ For the address after `RET` or `JPX`, present the kept address or A:R1:R0.
 
 `test/fib.asm` computes the 8-bit Fibonacci numbers in R1:R0 and halts with 233.
 `test/mem.asm` fills 32 nibbles of memory, reads them back, and puts their sum on output
-ports 0 and 1. `test/call.asm` calls subroutines two deep, copies memory through the second
+ports 0 and 1. `test/ptr.asm` writes 40 nibbles through a pointer stepped by `INCP`, counted
+by `DECP`. `test/call.asm` calls subroutines two deep, copies memory through the second
 pointer and takes a computed jump. The cocotb bench in `test/` is such a host: it runs those
 programs and 30000 random words, and checks the PC, the flags and every register against
 the reference model after every word.

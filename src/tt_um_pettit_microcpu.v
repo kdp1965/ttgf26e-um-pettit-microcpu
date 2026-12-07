@@ -29,6 +29,15 @@
  *     XOR r   A = A ^ r      (n = 10rr)  E IN  n   A = ui_in[3:0]: see below
  *     CMP r   flags of A - r (n = 11rr)  F JMP n   PC = the next word, if condition n
  *
+ * Opcode F with n[3] set is one word and steps a register pair as one 8-bit
+ * number (this is not in the sky130 MicroCPU of ttsky26e, where those codes
+ * are jumps; everything else is the same in both):
+ *   F 8   INCP R0   {R1, R0} = {R1, R0} + 1      F A   INCP R2   {R3, R2} = {R3, R2} + 1
+ *   F C   DECP R0   {R1, R0} = {R1, R0} - 1      F E   DECP R2   {R3, R2} = {R3, R2} - 1
+ * The operand is 1drr like INC and DEC's (10rr, 11rr), rr the pair's low
+ * register.  With an odd rr (F 9, F B, F D, F F) it is INC / DEC of that
+ * register with a Z that is of no use: not for programs.
+ *
  * Opcode 9 with n = 4..15 does nothing in the chip.  Those twelve codes, and
  * IN, are how a program reaches the host, which sees A, R1 and R0 after every
  * instruction (below):
@@ -38,15 +47,18 @@
  *   9 E   STN     the host does mem[{R3, R2}] = A
  *   9 F   STM     the host does mem[{R1, R0}] = A
  * So {R1, R0} is a pointer into 256 nibbles of memory kept by the host, and
- * {R3, R2} a second one for stores.
+ * {R3, R2} a second one for stores; INCP and DECP walk them, or count a loop
+ * of up to 256.
  *
- * Z follows the result of every instruction 0..9 except ST, and of IN.  C is
- * the carry out of an addition, the inverse of the borrow of a subtraction
- * or compare (BC after CPI n branches when A >= n), and the bit shifted out;
- * the logic instructions, the loads and INC / DEC leave it alone.
+ * Z follows the result of every instruction 0..9 except ST, and of IN; after
+ * INCP and DECP it tells whether all 8 bits are zero.
+ * C is the carry out of an addition, the inverse of the borrow of a
+ * subtraction or compare (BC after CPI n branches when A >= n), and the bit
+ * shifted out; the logic instructions, the loads, INC / DEC and INCP / DECP
+ * leave it alone.
  *
  * BR, BZ, BNZ and BC go to word n of the 16-word page they are in; a branch
- * to itself is a halt.  JMP is two words: the second is a 12-bit address,
+ * to itself is a halt.  JMP (F with n[3] clear) is two words: the second is a 12-bit address,
  * which the host presents three bits a clock on ui_in[2:0], bits 2:0 first.
  * Its conditions: n = 0 always, 1 if Z, 2 if not Z, 3 if C, 4 if not C, and
  * 5, 6, 7 always too.  The address word is consumed whether or not the jump
@@ -59,6 +71,7 @@
  * uo_out, for the host (phase 3 is the last clock of an instruction):
  *   phase 1, clk high   {R3, R2} as they were before this instruction; if it
  *                       writes one of them, that one's bit 0 is already the new
+ *                       (INCP R2 and DECP R2 write both)
  *   phase 3, clk high   [4] = C and [5] = Z as they will be after this instruction
  *   phase 3, clk low    [3:0] = PC[11:8] of the next instruction, [7:4] = A as
  *                       it will be after this one
@@ -94,6 +107,12 @@ module tt_um_pettit_microcpu (
   wire run   = ~pend;
 
   wire       nb = n[ph];                                       // this clock's bit of the operand
+  // INCP / DECP (F, n = 1dp0): the pair {R1, R0} (p = 0) or {R3, R2} (p = 1) as one 8-bit number, + 1 or - 1 (d).
+  // The low register goes through the adder as INC / DEC do; the high one has its own bit-serial
+  // half adder, whose carry in is "the low register is all ones" (all zeros for DEC) and whose
+  // carry between clocks is kept in jt, which only a JMP's second word reads.
+  wire       is_pi = (op == 4'hF) & n[3];
+  wire       dec   = n[2];                                     // as in INC / DEC
   wire [1:0] rs = n[1:0];
   wire       rb = rs[1] ? (rs[0] ? r3[0] : r2[0]) : (rs[0] ? r1[0] : r0[0]);
 
@@ -101,18 +120,18 @@ module tt_um_pettit_microcpu (
   wire is_ldi  = (op == 4'h0) | (op == 4'hE);                  // LDI IN
   wire is_imm  = (op == 4'h1) | (op == 4'h5);                  // ADI CPI
   wire is_arr  = (op == 4'h6) | ((op == 4'h7) & (n[3:2] == 2'b11));   // ADD ADC SUB SBC CMP
-  wire is_inc  = (op == 4'h8) & n[3];                          // INC DEC
+  wire is_inc  = ((op == 4'h8) & n[3]) | is_pi;                // INC DEC INCP DECP
   wire is_sh   = (op == 4'h9) & (n[3:2] == 2'b00);             // the shifts; 9 with n >= 4 is for the host
   wire is_shr  = is_sh & ~n[1];                                // SHR RRC
   wire sub_r   = (op == 4'h7) | n[3];                          // SUB SBC CMP among is_arr
   wire x   = is_inc ? rb : a[0];
   wire y   = is_imm ? (op[2] ? ~nb : nb) :
              is_arr ? (sub_r ? ~rb : rb) :
-             is_inc ? n[2] :
+             is_inc ? dec :
                       a[0];                                    // SHL RLC: A + A
   wire ci0 = is_imm ? op[2] :
              is_arr ? ((op == 4'h7) ? 1'b1 : (n[2] ? c : n[3])) :
-             is_inc ? ~n[2] :
+             is_inc ? ~dec :
                       (n[0] & c);
   wire ci  = first ? ci0 : k;
   wire s   = x ^ y ^ ci;
@@ -135,19 +154,26 @@ module tt_um_pettit_microcpu (
 
   wire is_cmp = (op == 4'h5) | ((op == 4'h7) & (n[3:2] == 2'b11));
   wire is_st  = (op == 4'h8) & (n[3:2] == 2'b01);
-  wire is_alu = ~op[3] | (op == 4'h8) | is_sh | (op == 4'hE);
+  wire is_alu = ~op[3] | (op == 4'h8) | is_sh | is_pi | (op == 4'hE);
+  // the high register of the pair
+  wire [3:0] plo = n[1] ? r2 : r0;
+  wire       phb = n[1] ? r3[0] : r1[0];
+  wire       pt  = first ? (dec ? ~|plo : &plo) : jt;          // carry (borrow) into this bit
+  wire       ps  = phb ^ pt;
+  wire       pk  = (dec ? ~phb : phb) & pt;
+  wire       wr_p = run & is_pi;
   wire wr_a   = run & is_alu & ~is_cmp & ~is_st & ~is_inc;
   wire wr_r   = run & (is_st | is_inc);
   wire wr_z   = run & is_alu & ~is_st;
   wire wr_c   = run & (is_imm | is_arr | is_sh);
   wire rin    = is_st ? a[0] : res;
   wire [3:0] a_next = {wr_a ? res : a[0], a[3:1]};
-  wire z_next = wr_z ? ((first | z) & ~res) : z;               // zero so far
+  wire z_next = wr_z ? ((first | z) & ~res & ~(is_pi & ps)) : z;   // zero so far (INCP DECP: of all 8 bits)
   wire c_next = (wr_c & last) ? (is_shr ? k : co) : c;
 
   // Branches and jumps
   wire is_br  = (op == 4'hA) | (op == 4'hB) | (op == 4'hC) | (op == 4'hD);
-  wire is_jmp = (op == 4'hF);
+  wire is_jmp = (op == 4'hF) & ~n[3];
   wire [2:0] sel  = is_jmp ? n[2:0] : {1'b0, ~op[1], op[0]};  // A B C D -> 0 1 2 3
   wire cond = (sel == 3'd0) | ((sel == 3'd1) & z) | ((sel == 3'd2) & ~z) | ((sel == 3'd3) & c) | ((sel == 3'd4) & ~c)
             | (sel[2] & (sel[1] | sel[0]));                    // 5, 6, 7: CALL RET JPX
@@ -170,14 +196,14 @@ module tt_um_pettit_microcpu (
   always @(posedge clk) begin
     a  <= a_next;
     r0 <= {wr_r & (rs == 2'd0) ? rin : r0[0], r0[3:1]};
-    r1 <= {wr_r & (rs == 2'd1) ? rin : r1[0], r1[3:1]};
+    r1 <= {wr_r & (rs == 2'd1) ? rin : (wr_p & ~n[1]) ? ps : r1[0], r1[3:1]};
     r2 <= {wr_r & (rs == 2'd2) ? rin : r2[0], r2[3:1]};
-    r3 <= {wr_r & (rs == 2'd3) ? rin : r3[0], r3[3:1]};
+    r3 <= {wr_r & (rs == 2'd3) ? rin : (wr_p & n[1]) ? ps : r3[0], r3[3:1]};
     k  <= is_shr ? (first ? a[0] : k) : co;
     kp <= inc[3];
     z  <= z_next;
     c  <= c_next;
-    if (run) jt <= cond;
+    if (run) jt <= is_pi ? pk : cond;
   end
 
   wire [7:0] low = last ? {a_next, ins, pc[11]} : pc[7:0];

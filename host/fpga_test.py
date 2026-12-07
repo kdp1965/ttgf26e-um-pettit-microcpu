@@ -97,7 +97,7 @@ def main():
     ap.add_argument("--fhalf", type=int, default=6, help="FastCpu: PIO (system clock) cycles in half a project clock"); ap.add_argument("--flate", type=int, default=3)
     ap.add_argument("--flat", type=int, default=3); ap.add_argument("--fwait", type=int, default=4); ap.add_argument("--fgap", type=int, default=4)
     a = ap.parse_args()
-    progs = ["fib", "mem", "memrw", "call", "sub", "count"]; d = tempfile.mkdtemp(); mp = ["mpremote", "connect", a.port]
+    progs = ["fib", "mem", "memrw", "call", "sub", "count", "ptr"]; d = tempfile.mkdtemp(); mp = ["mpremote", "connect", a.port]
     stim, exp = random_stream(a.words)
     files = {"mc_stim.bin": stim, "mc_exp.bin": exp}
     want = {}

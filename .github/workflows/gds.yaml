@@ -18,7 +18,7 @@ jobs:
         run: echo "TOP_MODULE=$(yq '.project.top_module' info.yaml)" >> "$GITHUB_OUTPUT"
 
       # Publish the locally hardened views in local_build/ instead of running
-      # LibreLane on the runner: the tile is 82% full and the local flow
+      # LibreLane on the runner: the tile is 88% full and the local flow
       # (LibreLane 3.0.2) is the one known to place and route it clean.
       # `make -C harden promote RUN=runs/<tag>` refreshes local_build/.
       - name: Create and publish the GDS artifact

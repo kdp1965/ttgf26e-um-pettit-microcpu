@@ -109,9 +109,21 @@ def _program(half, late):
     return delayed if late else early
 
 
+def is_gf(tt):
+    """Which MicroCPU the board carries.  The gf180mcu one (ttgf26e) has INCP and DECP on the codes F8..FF, one
+    word each; in the sky130 one (ttsky26e) those are jumps, with an address word after them.  A host has to
+    know which, to know whether an address follows.  The FPGA breakout is taken to carry the gf180mcu design."""
+    try:
+        return not str(tt.shuttle.run).lower().startswith("ttsky")
+    except Exception:
+        return True
+
+
 class Cpu:
-    def __init__(self, tt, freq=2_000_000, half=2, late=0, sm_id=4):
-        """freq: of the PIO.  The project's clock is freq / (2 * half) while a word is given."""
+    def __init__(self, tt, freq=2_000_000, half=2, late=0, sm_id=4, gf=None):
+        """freq: of the PIO.  The project's clock is freq / (2 * half) while a word is given.
+        gf: True for the gf180mcu MicroCPU, False for the sky130 one; None: from the board's shuttle (is_gf)."""
+        self.gf = is_gf(tt) if gf is None else bool(gf)
         assert 2 <= half <= 16 and 0 <= late < half
         self.tt = tt
         assert sm_id == 4                           # PIO1, state machine 0: _loop has its registers
@@ -164,7 +176,7 @@ class Cpu:
         with open(rom_path, "rb") as f:
             rom = f.read()
         self.reset()
-        st = array("I", [0, 0, 0, 0, 0])
+        st = array("I", [0, 0, 0, 0, 1 if self.gf else 0])     # st[4] in: the chip has INCP and DECP
         _loop(rom, len(rom) // 2, self.mem, self.out, self.inp, self.stack, limit, st)
         self.pc, self.r, self.a, self.flags = st[0], st[1], st[2], st[3]
         return st[4]
@@ -180,6 +192,7 @@ def _loop(rom, n: int, mem, out, inp, stack, limit: int, st):
     txf = ptr32(0x50300010); rxf = ptr32(0x50300020); fstat = ptr32(0x50300004)
     r16 = ptr16(rom); m = ptr8(mem); o = ptr8(out); ip = ptr8(inp); s = ptr32(st); sk = ptr16(stack)
     pc = 0; pend = 0; r = 0; ui = 0; a = 0; x = 0; x2 = 0; count = 0; u = 0; w = 0; sp = 0
+    gf = int(s[4])                                  # the chip has INCP and DECP (F8..FF are not jumps)
     while count < limit:
         count += 1
         if pc < n:
@@ -224,7 +237,7 @@ def _loop(rom, n: int, mem, out, inp, stack, limit: int, st):
                     o[(ui & 15) - 4] = a
             if npc == pc:
                 halted = 1
-            if (ui >> 4) == 0xF:
+            if (ui >> 4) == 0xF and ((ui & 8) == 0 or gf == 0):   # a jump: its address comes next (F8..FF on gf: INCP, DECP)
                 pend = 1
         pc = npc
         if halted:
@@ -367,12 +380,13 @@ def _fast_programs(H, S, L, D2, G):
 
 
 class FastCpu:
-    def __init__(self, tt, half=6, late=3, lat=3, wait=4, gap=4):
+    def __init__(self, tt, half=6, late=3, lat=3, wait=4, gap=4, gf=None):
         """The PIOs run on the system clock; the project's clock is that / (2 * half) within a word.
         late: how many PIO cycles after a half-clock its byte is read (see _program).
         lat, wait, gap: see _fast_programs (L, D2, G)."""
         assert 5 <= half <= 8 and 2 <= late < half
         self.tt = tt
+        self.gf = is_gf(tt) if gf is None else bool(gf)     # see is_gf
         self.out = bytearray(10)
         self.inp = bytearray(15)
         self.stack = []                             # CALL's return addresses
@@ -438,7 +452,7 @@ class FastCpu:
                     kind = TRAP; which = operand - 0xF4
                 operand = 0
             else:
-                w &= 0xFF; u = w * 0x01010101; operand = w if w >> 4 == 0xF else 0
+                w &= 0xFF; u = w * 0x01010101; operand = w if w >> 4 == 0xF and not (self.gf and w & 8) else 0     # (F8..FF on gf: INCP, DECP)
                 if w == 0xEF: kind = LDM
                 elif w == 0x9F: kind = STM
                 elif w >> 4 == 0xE or (w >> 4 == 9 and w & 15 >= 4): kind = TRAP
